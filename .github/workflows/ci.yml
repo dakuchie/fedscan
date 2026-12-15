@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+
+      - name: Run tests
+        run: pytest -q
+
+  cli:
+    name: CLI smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install
+        run: python -m pip install .
+
+      - name: Taxonomy prints
+        run: fedscan taxonomy
+
+      - name: Gate fails on vulnerable fixture
+        run: |
+          set +e
+          fedscan scan tests/fixtures/aws_vulnerable.tf --fail-on high
+          code=$?
+          set -e
+          if [ "$code" -ne 1 ]; then
+            echo "expected exit 1 on vulnerable fixture, got $code"
+            exit 1
+          fi
+
+      - name: Gate passes on info-only fixture
+        run: fedscan scan tests/fixtures/aws_dynamic.tf --fail-on high
+
+      - name: SARIF output is valid JSON with results
+        run: |
+          fedscan scan tests/fixtures --format sarif --fail-on never > fedscan.sarif
+          python - <<'EOF'
+          import json
+          d = json.load(open("fedscan.sarif"))
+          assert d["version"] == "2.1.0"
+          n = len(d["runs"][0]["results"])
+          assert n > 0, "no SARIF results for fixtures"
+          print(f"SARIF ok: {n} results")
+          EOF
