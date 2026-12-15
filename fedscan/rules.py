@@ -256,7 +256,8 @@ def _apply_mapping(expr: str, mapping: dict[str, str]) -> str:
         claim = mapped_claim(mapping, m.group(0))
         if not claim:
             return m.group(0)
-        return f"assertion.{claim}" if re.fullmatch(r"[\w.]+", claim) else f"assertion.{re.sub(r'\W', '_', claim)}"
+        safe = claim if re.fullmatch(r"[\w.]+", claim) else re.sub(r"\W", "_", claim)
+        return f"assertion.{safe}"
     return re.sub(r"attribute\.[\w]+", sub, expr) if mapping else expr
 
 
