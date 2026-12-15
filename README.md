@@ -1,5 +1,7 @@
 # FedScan
 
+[![CI](https://github.com/dakuchie/fedscan/actions/workflows/ci.yml/badge.svg)](https://github.com/dakuchie/fedscan/actions/workflows/ci.yml)
+
 FedScan is a static analyzer for **OpenID Connect (OIDC) workload identity federation trust conditions** in infrastructure as code. It finds CI/CD-to-cloud trust policies that let tokens from the wrong tenant, repository, branch or pull request obtain cloud credentials.
 
 It accompanies the article *Trusting the Pipeline: Measuring OIDC Workload Identity Federation Misconfigurations Across AWS, Azure and Google Cloud* (David Akuchie, submitted to *Computers & Security*).
