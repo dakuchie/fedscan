@@ -2,8 +2,8 @@ cff-version: 1.2.0
 message: "If you use FedScan or its dataset, please cite the software and the accompanying article."
 title: "FedScan: static analysis of CI/CD-to-cloud OIDC workload identity federation trust conditions"
 type: software
-version: 0.1.0
-date-released: "2026-10-18"
+version: 0.3.0
+date-released: "2026-12-09"
 license: Apache-2.0
 repository-code: "https://github.com/dakuchie/fedscan"
 authors:
@@ -20,7 +20,7 @@ keywords:
   - static analysis
 preferred-citation:
   type: article
-  title: "Trusting the Pipeline: Measuring OIDC Workload Identity Federation Misconfigurations Across AWS, Azure and Google Cloud"
+  title: "Trusting the Pipeline: A Census of OIDC Workload Identity Federation Flaws in Human- and LLM-Written Infrastructure Across AWS, Azure and Google Cloud"
   authors:
     - family-names: Akuchie
       given-names: David

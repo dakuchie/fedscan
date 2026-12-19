@@ -1,10 +1,13 @@
 # FedScan
 
 [![CI](https://github.com/dakuchie/fedscan/actions/workflows/ci.yml/badge.svg)](https://github.com/dakuchie/fedscan/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23446362.svg)](https://doi.org/10.5281/zenodo.23446362)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+![Python 3.10–3.14](https://img.shields.io/badge/python-3.10%E2%80%933.14-blue)
 
 FedScan is a static analyzer for **OpenID Connect (OIDC) workload identity federation trust conditions** in infrastructure as code. It finds CI/CD-to-cloud trust policies that let tokens from the wrong tenant, repository, branch or pull request obtain cloud credentials.
 
-It accompanies the article *Trusting the Pipeline: Measuring OIDC Workload Identity Federation Misconfigurations Across AWS, Azure and Google Cloud* (David Akuchie, submitted to *Computers & Security*).
+It accompanies the article *Trusting the Pipeline: A Census of OIDC Workload Identity Federation Flaws in Human- and LLM-Written Infrastructure Across AWS, Azure and Google Cloud* (David Akuchie, submitted to *Computers & Security*). Version 0.3.0 produces every number in the article.
 
 ## What it checks
 
@@ -19,8 +22,9 @@ Supported issuers: GitHub Actions (shared and enterprise issuers, including immu
 ## Install and use
 
 ```bash
+git clone https://github.com/dakuchie/fedscan && cd fedscan
 pip install -e ".[dev]"
-pytest                                        # 47 tests
+pytest                                        # 72 tests
 fedscan scan path/to/repo                     # human-readable report
 fedscan scan path/to/repo --format sarif      # GitHub code scanning
 fedscan scan path/to/repo --fail-on high      # use as a CI gate (exit code 1)
@@ -28,6 +32,8 @@ fedscan taxonomy                              # list flaw classes
 ```
 
 ## Flaw taxonomy
+
+Eleven flaw classes, plus U for bindings that cannot be decided statically.
 
 | Code | Name | Default severity |
 |---|---|---|
@@ -41,22 +47,19 @@ fedscan taxonomy                              # list flaw classes
 | H1 | `…IfExists` / `ForAllValues` operator | low |
 | H2 | No audience condition (AWS) | info |
 | H3 | Tenant pinned by renameable names, or immutable-subject IDs wildcarded | low |
-| H4 | Wildcard under `StringEquals` (literal, non-functional) | info |
+| H4 | Non-functional condition (wildcard under `StringEquals`, claim key of another issuer, argument the IaC tool rejects) | info |
 | U | Undecidable statically (unresolved variables) | info |
 
 Severity depends on context:
 - If the issuer URL embeds the tenant (CircleCI, Bitbucket), T-class findings drop to medium.
 - On Google Cloud, a T-class finding drops to low when every IAM binding on the pool pins a tenant attribute.
+- A tenant-boundary finding that holds only under an overridable variable default is reported as *potential*, not confirmed.
 
 ## Reproducing the study
 
-The `pipeline/` folder contains the measurement pipeline:
-- corpus discovery via GitHub code search or Sourcegraph
-- batched IaC retrieval
-- the scan
-- the statistics, which produce every number and figure in the article
+The `pipeline/` folder holds the pilot measurement pipeline (Sourcegraph and GitHub code search discovery, batched IaC retrieval, scan and statistics), and `data/bindings.csv` is the pilot's pseudonymised binding-level dataset.
 
-`data/bindings.csv` is the pseudonymised binding-level dataset. Repository identifiers are replaced by keyed hashes, and file paths, resource names and raw subject values are withheld to protect the projects studied. See `ETHICS.md` for the no-exploitation and disclosure protocol.
+The census pipeline, the census dataset, the LLM study and the validation packs that the article describes will be added to this repository and to the Zenodo archive once coordinated disclosure to the affected projects is complete. See `ETHICS.md` for the no-exploitation and disclosure protocol.
 
 ```bash
 pip install -r pipeline/requirements.txt
@@ -66,15 +69,23 @@ python pipeline/collect.py scan --dest data/gh_repos --out data/scan.jsonl
 python pipeline/analyze.py --scan data/scan.jsonl --meta data/gh_repos/repos.csv --out results
 ```
 
+## Changes
+
+See [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Limitations
 
 - FedScan is static only, and resolution is best-effort: it covers locals, tfvars and defaults, provider and pool references, module inputs and `jsonencode`.
 - Protections created outside infrastructure code cannot be seen. One example is IAM bindings that application code adds at run time.
 - Bicep/ARM, Pulumi and CDK source are not covered.
 
+## Contributing and security
+
+Bug reports, false positives and false negatives are welcome as issues; see [`CONTRIBUTING.md`](CONTRIBUTING.md). To report a vulnerability in FedScan itself, see [`SECURITY.md`](SECURITY.md).
+
 ## Citation
 
-See `CITATION.cff`. An archival copy of each release is deposited on Zenodo.
+If you use FedScan or its dataset, please cite the software ([`CITATION.cff`](CITATION.cff), or the "Cite this repository" button) and the accompanying article. Every release is archived on Zenodo under the concept DOI [10.5281/zenodo.23446362](https://doi.org/10.5281/zenodo.23446362), which always resolves to the latest version.
 
 ## License
 
