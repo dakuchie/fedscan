@@ -232,7 +232,7 @@ binding_id,repo,provider,iac,via_module,unresolved,example_path,max_severity,sco
 788,5d1f305323c899ca,aws,cloudformation,False,True,False,info,ci,False,False,False,False,False,False,False,False,True,False,False,True,,,,,,False,,,GitHub Actions,False,False,False,,False
 796,81fe1b8be38472d3,aws,cloudformation,False,False,False,low,ci,False,False,False,False,False,False,True,False,False,True,False,False,,,,,,False,low,,GitHub Actions,False,False,False,,True
 798,1badd8f609573f11,azure,terraform,False,False,False,low,ci,False,False,False,False,False,False,False,False,False,True,False,False,,,,,,False,,,GitHub Actions,False,False,False,,False
-800,e2df5df12b087eff,aws,terraform,False,True,False,low,ci,False,False,False,False,False,False,False,False,False,True,False,False,,,,,,False,,,GitHub Actions,False,False,False,,False
+800,e2df5df12b087eff,aws,terraform,False,True,False,low,ci,False,False,False,False,False,False,True,False,False,True,False,False,,,,,,False,low,,GitHub Actions,False,False,False,,True
 801,d53f2654ab9cb60f,aws,terraform,False,True,False,low,ci,False,False,False,False,False,False,False,False,False,True,False,False,,,,,,False,,,GitHub Actions,False,False,False,,False
 822,801f0169461238c1,aws,terraform,False,False,False,low,ci,False,False,False,False,False,False,False,False,True,True,False,False,,,,,,False,,,GitHub Actions,False,False,False,,False
 823,801f0169461238c1,aws,terraform,False,False,False,low,ci,False,False,False,False,False,False,False,False,True,True,False,False,,,,,,False,,,GitHub Actions,False,False,False,,False
