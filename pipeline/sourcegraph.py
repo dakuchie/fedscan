@@ -122,8 +122,16 @@ def _list_dir(repo: str, rev: str, d: str) -> list[str]:
 MAX_ARCHIVE = 150 * 1024 * 1024
 
 
-def fetch_codeload(repo: str, rev: str, dirs: set[str], target: Path) -> bool:
-    """Stream the GitHub archive at `rev` and keep only IaC files inside the matched directories.
+def _is_workflow(path: str) -> bool:
+    """GitHub Actions workflow files and local composite actions (needed for attack-chain analysis)."""
+    p = PurePosixPath(path)
+    return p.suffix in (".yml", ".yaml") and (
+        str(p.parent) == ".github/workflows" or (path.startswith(".github/actions/") and p.stem == "action"))
+
+
+def fetch_codeload(repo: str, rev: str, dirs: set[str], target: Path, workflows: bool = False) -> bool:
+    """Stream the GitHub archive at `rev` and keep only IaC files inside the matched directories
+    (and, with `workflows`, the repository's GitHub Actions workflows).
     codeload.github.com is not subject to REST-API rate limits. The archive is untrusted input:
     only regular files with IaC suffixes are written, through tarfile's 'data' filter."""
     url = f"https://codeload.github.com/{repo}/tar.gz/{rev}"
@@ -150,7 +158,7 @@ def fetch_codeload(repo: str, rev: str, dirs: set[str], target: Path) -> bool:
                     continue
                 parent = str(PurePosixPath(parts[1]).parent)
                 parent = "" if parent == "." else parent
-                if parent not in dirs or mem.size > 2_000_000:
+                if (parent not in dirs and not (workflows and _is_workflow(parts[1]))) or mem.size > 2_000_000:
                     continue
                 mem.name = parts[1]
                 keep.append(mem)
@@ -180,7 +188,7 @@ def cmd_fetch(a) -> None:
     def _one(item):
         repo, e = item
         target = dest / repo.replace("/", "__")
-        if fetch_codeload(repo, e["commit"], e["dirs"], target):
+        if fetch_codeload(repo, e["commit"], e["dirs"], target, workflows=a.workflows):
             (target / ".fedscan_source").write_text(json.dumps({"repo": repo, "sha": e["commit"],
                                                                 "via": "sourcegraph", "fetched": "codeload"}),
                                                     encoding="utf-8")
@@ -237,6 +245,7 @@ def main() -> None:
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--workers", type=int, default=8)
     p.add_argument("--no-fallback", action="store_true", help="skip the rate-limited Sourcegraph raw-file fallback")
+    p.add_argument("--workflows", action="store_true", help="also keep .github/workflows (attack-chain analysis)")
     a = ap.parse_args()
     {"count": cmd_count, "search": cmd_search, "fetch": cmd_fetch}[a.cmd](a)
 

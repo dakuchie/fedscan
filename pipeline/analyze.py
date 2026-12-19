@@ -297,8 +297,9 @@ def scope_patterns(df: pd.DataFrame, m: Macros, out: Path) -> None:
     s["pattern"] = [scope_pattern(v, c) for v, c in zip(s.sub_values, s.cel)]
     counts = s.pattern.value_counts()
     for i, (label, n) in enumerate(counts.items()):
-        m.add(f"ScopePat{'ABCDEFGHIJ'[i]}", label.replace("_", "\\_"))
-        m.add(f"ScopePat{'ABCDEFGHIJ'[i]}N", f"{n}")
+        letter = chr(ord("A") + i)  # LaTeX macro names take letters only; 14 labels exist, so A..N suffice
+        m.add(f"ScopePat{letter}", label.replace("_", "\\_"))
+        m.add(f"ScopePat{letter}N", f"{n}")
     fig, ax = plt.subplots(figsize=(6.0, 0.35 + 0.32 * len(counts)))
     ax.barh(counts.index[::-1], counts.values[::-1], color=COL["high"])
     for y, v in enumerate(counts.values[::-1]):
