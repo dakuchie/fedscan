@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 from typing import Iterable, Optional
 
 from .issuers import Issuer, UNKNOWN, lookup
-from .model import Condition, Finding, Operator, Provider, Result, Severity, TrustBinding
+from .model import UNRESOLVED, Condition, Finding, Operator, Provider, Result, Severity, TrustBinding
 
 # --------------------------------------------------------------------------- taxonomy
 TAXONOMY = {
@@ -41,8 +41,9 @@ TAXONOMY = {
     "H2": ("Audience unconstrained", "No audience condition (AWS also checks the provider client-ID list)."),
     "H3": ("Mutable-name binding", "Tenant is pinned by renameable names, not immutable IDs; vulnerable to "
            "namespace resurrection after rename/deletion."),
-    "H4": ("Glob under exact-match operator", "Wildcard characters used with StringEquals are literal; the "
-           "binding is non-functional or not what the author intended."),
+    "H4": ("Non-functional condition", "The condition can never be satisfied as the author intended: wildcard "
+           "characters under StringEquals are literal, or the condition key is never present in this "
+           "issuer's tokens (e.g. a typo or a key for another issuer), so the cloud denies every request."),
     "U": ("Undecidable statically", "Tenant scoping depends on values that could not be resolved."),
 }
 
@@ -101,8 +102,23 @@ def _name_part(seg: Optional[str]) -> Optional[str]:
     return seg.split("@", 1)[0]
 
 
+_NOT_IN_NAMES = re.compile(r"[<>{}$\s\"'`|\\]")   # cannot occur in GitHub/GitLab/HCP account names
+
+
 def _tenant_state(seg: Optional[str], glob: bool) -> int:
+    if seg is not None and "@" in seg:
+        # Immutable subject OWNER@OWNER-ID: a literal numeric ID pins the tenant even if the name is a
+        # wildcard ('repo:*@123/*@456:...'), because the ID is assigned by the platform.
+        _, _, oid = seg.partition("@")
+        if oid.isdigit():
+            return FIXED
     seg = _name_part(seg)
+    if seg is not None and has_glob(seg, glob):
+        literal = re.split(r"[*?]", seg, maxsplit=1)[0]
+        if _NOT_IN_NAMES.search(literal):
+            # Template placeholder such as 'repo:<your-github>*': no account name can start this way, so
+            # no other tenant can match (the binding admits nobody until the placeholder is filled in).
+            return FIXED
     if seg is None:
         return WILD if glob else FIXED
     if not has_glob(seg, glob):
@@ -147,7 +163,9 @@ def claim_value(issuer: Issuer, claim: str, v: str, glob: bool) -> C:
         t = _tenant_state(owner, glob)
         return C(tenant=t, project=t == FIXED and bool(proj) and not has_glob(proj, glob))
     if claim in issuer.tenant_claims:
-        t = _tenant_state(v, glob)
+        # namespace_path is GROUP[/SUBGROUP...]: the top-level group is the tenant, and a '/' closes
+        # it, so 'acme/*' stays inside acme while 'acme*' also matches look-alike groups.
+        t = _tenant_state(v.partition("/")[0] if claim == "namespace_path" else v, glob)
         proj = claim in ("repository_id", "project_id")
         return C(tenant=t, project=proj and t == FIXED)
     if claim in issuer.attacker_controlled_claims:
@@ -277,7 +295,8 @@ def binding_constraint(b: TrustBinding, issuer: Issuer) -> C:
     return _all(parts, conj) if parts else TOP
 
 
-_TENANT_WORDS = ("repository", "owner", "org", "namespace", "project", "subject", "sub", "workspace")
+# "group": GitLab's tenant is the top-level group (namespace_path), commonly mapped to attribute.group.
+_TENANT_WORDS = ("repository", "owner", "org", "namespace", "project", "subject", "sub", "workspace", "group")
 
 
 def _gcp_members_pin_tenant(members: list[str], mapping: Optional[dict[str, str]] = None) -> Optional[bool]:
@@ -287,20 +306,31 @@ def _gcp_members_pin_tenant(members: list[str], mapping: Optional[dict[str, str]
     if not members:
         return None
     mapping = mapping or {}
-    pinned = True
+    pinned, unknown = True, False
+    if any(re.search(r"workloadIdentityPools/[^/]+/\*$", m) for m in members):
+        return False                      # a pool-wide grant exists: anyone admitted by the pool is authorised
     for m in members:
-        if re.search(r"workloadIdentityPools/[^/]+/\*$", m):
-            return False
         m2 = re.search(r"/(?:attribute\.([\w-]+)|subject)/(.+)$", m)
-        if not m2:
-            pinned = False
+        if not m.startswith(("principal://", "principalSet://")) or not m2:
+            unknown = True                # e.g. member assembled by join()/format(): cannot classify statically
             continue
         attr = (m2.group(1) or "subject").lower()
         source = mapping.get(f"attribute.{m2.group(1)}", "").lower() if m2.group(1) else ""
         if not any(k in attr for k in _TENANT_WORDS) and \
                 not any(f"assertion.{k}" in source or f"'{k}" in source for k in _TENANT_WORDS):
             pinned = False
-    return pinned
+    if not pinned:
+        return False                      # a recognised grant keyed on a non-tenant attribute
+    return None if unknown else True
+
+
+def _gcp_members_unresolved(members: list[str]) -> bool:
+    """Some IAM member could not be resolved to a principal:// or principalSet:// identifier (e.g. it
+    is built with format() or a function call), and none is visibly pool-wide. Exposure then
+    depends on the unresolved member, so the verdict is U rather than T."""
+    if any(re.search(r"workloadIdentityPools/[^/]+/\*$", m) for m in members):
+        return False
+    return any(not m.startswith(("principal://", "principalSet://")) and UNRESOLVED in m for m in members)
 
 
 _CI_SUBJECT = re.compile(r"^(repo:|project_path:|organization:)")
@@ -323,9 +353,36 @@ def binding_scope(b: TrustBinding) -> str:
     return "unknown"
 
 
+def unsatisfiable_keys(b: TrustBinding) -> list[str]:
+    """AWS: a non-vacuous condition on a claim key of a *different* issuer (or a malformed key such as one
+    containing a space) is never present in this issuer's tokens, so the condition - and the whole
+    statement - can never be satisfied. Global context keys (aws:, sts:) are not claim keys and ignored."""
+    if b.provider != Provider.AWS or not b.issuer or b.cond_unresolved:
+        return []
+    bad = []
+    for c in b.conditions:
+        if c.operator not in (Operator.EQUALS, Operator.GLOB) or not c.key_issuer:
+            continue
+        host = c.key_issuer
+        if "." not in host.split("/")[0] and " " not in host:
+            continue                          # global key prefix such as aws: or sts:
+        if host != b.issuer and UNRESOLVED not in host:
+            bad.append(c.raw_key)
+    return bad
+
+
 def evaluate(b: TrustBinding) -> Result:
     issuer = lookup(b.issuer)
     findings: list[Finding] = []
+    if b.principal_invalid or b.invalid_reason:
+        findings.append(_f("H4", Severity.INFO, TAXONOMY["H4"][1],
+                           evidence=b.invalid_reason or
+                           "Federated principal is not an OIDC provider ARN; AWS rejects the policy"))
+        return Result(binding=b, findings=findings)
+    dead = unsatisfiable_keys(b)
+    if dead:
+        findings.append(_f("H4", Severity.INFO, TAXONOMY["H4"][1], evidence="key never present: " + ", ".join(dead[:2])))
+        return Result(binding=b, findings=findings)
     k = binding_constraint(b, issuer)
 
     # ---- class T
@@ -338,7 +395,7 @@ def evaluate(b: TrustBinding) -> Result:
         t_code = "T5" if k.jwr else ("T4" if k.attacker else "T1")
 
     if t_code:
-        if b.cond_unresolved:
+        if b.cond_unresolved or (b.provider == Provider.GCP and _gcp_members_unresolved(b.gcp_members)):
             findings.append(_f("U", Severity.INFO, "Tenant scoping depends on unresolved IaC values."))
         else:
             sev, note = Severity.CRITICAL, ""

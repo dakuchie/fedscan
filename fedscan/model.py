@@ -14,6 +14,12 @@ from typing import Optional
 # It contains no glob metacharacters, so a pattern made of placeholders is treated as a fixed,
 # unknown value (and the binding is marked has_unresolved=True).
 UNRESOLVED = "⟨?⟩"
+# Claim name recorded for an AWS condition entry that is not inside an operator block (malformed policy).
+MALFORMED = "__malformed__"
+# Invisible marker wrapped around values taken from variable / parameter *defaults* during resolution.
+# fedscan.scan() strips it and sets TrustBinding.default_dependent, so findings that hold only under the
+# default (which deploy-time inputs may override) are distinguishable from flaws written literally in code.
+DEFAULT_MARK = "⁣"
 
 
 class Provider(str, Enum):
@@ -63,6 +69,9 @@ class TrustBinding:
     via_module: Optional[str] = None    # module source if derived from a community module
     has_unresolved: bool = False        # some value (principal, issuer or condition) could not be resolved
     cond_unresolved: bool = False       # specifically, the claim conditions could not be fully resolved
+    principal_invalid: bool = False     # literal principal that is not an OIDC provider (policy is rejected)
+    default_dependent: bool = False     # some condition value came from a variable/parameter default
+    invalid_reason: str = ""            # the IaC tool or cloud rejects this binding as written (non-functional)
     # GCP only: principal patterns from IAM bindings that reference this pool (resolved per repo).
     gcp_pool: Optional[str] = None
     gcp_members: list[str] = field(default_factory=list)

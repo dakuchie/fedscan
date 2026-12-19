@@ -20,9 +20,9 @@ from typing import Any, Iterator, Optional
 
 import hcl2  # python-hcl2
 
-from .aws_policy import parse_operator, split_key, statements_to_bindings, _as_list
+from .aws_policy import looks_like_issuer, parse_operator, split_key, statements_to_bindings, _as_list
 from .issuers import normalise_issuer
-from .model import UNRESOLVED, Condition, Operator, Provider, TrustBinding
+from .model import DEFAULT_MARK, UNRESOLVED, Condition, Operator, Provider, TrustBinding
 
 SKIP_DIRS = {".git", ".terraform", "node_modules", "vendor"}
 _TEMPLATE = re.compile(r"\{\{-?\s*(if|range|end|else|with|template|define|\.)|\{%-?\s|<%=?")
@@ -88,6 +88,7 @@ MODULES = {
 class Repo:
     def __init__(self, root: str | os.PathLike):
         self.root = Path(root)
+        self.tfvars_names: set[str] = set()
         self.docs: list[tuple[Path, dict]] = []
         self.parse_errors: list[tuple[str, str]] = []
         self.locals: dict[str, Any] = {}
@@ -127,14 +128,19 @@ class Repo:
                 pass
         for _, doc in self.docs:
             for block in doc.get("locals", []):
+                if not isinstance(block, dict):  # malformed or templated `locals` (e.g. a bare string)
+                    continue
                 for k, v in block.items():
                     if not k.startswith("__"):
                         self.locals[k] = _unquote(v)
             for block in doc.get("variable", []):
+                if not isinstance(block, dict):
+                    continue
                 for name, body in block.items():
                     if isinstance(body, dict) and "default" in body:
                         self.vars[name] = _unquote(body["default"])
         self.vars.update({k: _unquote(v) for k, v in tfvars.items()})
+        self.tfvars_names = set(tfvars)
         for addr, body, _ in self.blocks("resource", "aws_iam_openid_connect_provider") + \
                 self.blocks("data", "aws_iam_openid_connect_provider"):
             url = body.get("url")
@@ -177,6 +183,16 @@ class Repo:
         if not isinstance(v, str):
             return v
         s = _unquote(v)
+        # A bare reference to a list-valued local/variable (e.g. `values = var.allowed_subjects`
+        # with a list default) resolves to that list. Empty lists stay unresolved, like empty defaults.
+        m = re.fullmatch(r"\$\{\s*(local|var)\.([\w-]+)\s*\}", s)
+        if m and depth <= 5:
+            val = (self.locals if m.group(1) == "local" else self.vars).get(m.group(2))
+            if isinstance(val, list) and val:
+                items = [self.resolve(_unquote(x), depth + 1) for x in val]
+                if m.group(1) == "var" and m.group(2) not in self.tfvars_names:
+                    items = [f"{DEFAULT_MARK}{x}{DEFAULT_MARK}" if isinstance(x, str) else x for x in items]
+                return items
         out, last = [], 0
         for start, end, inner in _interpolations(s):
             out.append(s[last:start])
@@ -198,13 +214,39 @@ class Repo:
         if m and f"google_iam_workload_identity_pool.{m.group(1)}" in self.pools:
             pid = self.pools[f"google_iam_workload_identity_pool.{m.group(1)}"]
             return f"projects/{UNRESOLVED}/locations/global/workloadIdentityPools/{pid}"
+        # String functions commonly used to derive an issuer host from a URL variable, e.g.
+        # trimprefix(var.gitlab_url, "https://"). Resolved only when every argument resolves.
+        m = re.fullmatch(r"(trimprefix|trimsuffix|replace)\((.*)\)", e, re.S)
+        if m:
+            args = [a.strip() for a in re.split(r",(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)", m.group(2))]
+            vals = [a[1:-1] if len(a) >= 2 and a[0] == a[-1] == '"' else self._expr(a, depth + 1)
+                    for a in args]
+            if all(UNRESOLVED not in v for v in vals):
+                fn = m.group(1)
+                marked = any(DEFAULT_MARK in v for v in vals)
+                vals = [v.replace(DEFAULT_MARK, "") for v in vals]
+                res = None
+                if fn == "trimprefix" and len(vals) == 2:
+                    res = vals[0][len(vals[1]):] if vals[0].startswith(vals[1]) else vals[0]
+                elif fn == "trimsuffix" and len(vals) == 2:
+                    res = vals[0][: -len(vals[1])] if vals[1] and vals[0].endswith(vals[1]) else vals[0]
+                elif fn == "replace" and len(vals) == 3 and not vals[1].startswith("/"):
+                    res = vals[0].replace(vals[1], vals[2])
+                if res is not None:
+                    return f"{DEFAULT_MARK}{res}{DEFAULT_MARK}" if marked else res
+            return UNRESOLVED
         m = re.fullmatch(r"(local|var)\.([\w-]+)", e)
         if m:
             table = self.locals if m.group(1) == "local" else self.vars
             val = table.get(m.group(2))
             # An empty default is a placeholder the user must override at deploy time: not a real value.
             if isinstance(val, str) and val != "":
-                return str(self.resolve(val, depth + 1))
+                resolved = str(self.resolve(val, depth + 1))
+                if m.group(1) == "var" and m.group(2) not in self.tfvars_names:
+                    # Value comes from a variable *default*: deploy-time inputs may override it. Mark it so
+                    # findings that depend on it can be reported as default-dependent (see model.DEFAULT_MARK).
+                    return f"{DEFAULT_MARK}{resolved}{DEFAULT_MARK}"
+                return resolved
         return UNRESOLVED
 
     # ----------------------------------------------------------------- policy decoding
@@ -375,8 +417,8 @@ def _aws_policy_documents(repo: Repo) -> list[TrustBinding]:
             cond_unresolved = unresolved
             issuers = [normalise_issuer(f) for f in feds] or [None]
             for iss in issuers:
-                if iss is None or UNRESOLVED in iss:
-                    ks = {c.key_issuer for c in conds if c.key_issuer and UNRESOLVED not in c.key_issuer}
+                if not looks_like_issuer(iss):
+                    ks = {c.key_issuer for c in conds if looks_like_issuer(c.key_issuer)}
                     iss = next(iter(ks)) if len(ks) == 1 else iss
                     unresolved = True
                 out.append(TrustBinding(provider=Provider.AWS, file=_rel(repo, path), line=_line(body),
@@ -405,6 +447,22 @@ def _aws_modules(repo: Repo) -> list[TrustBinding]:
     return out
 
 
+# `[for repo in local.repos : "principalSet://.../attribute.repository/acme/${repo}"]`, as python-hcl2
+# returns it: one string. The loop variable is unknown statically, but the literal around it
+# (here the tenant "acme/") still decides whether the member pins a tenant.
+_FOR_EXPR = re.compile(r'\[\s*for\s+(\w+)(?:\s*,\s*(\w+))?\s+in\s+.+?:\s*"(.+)"\s*\]', re.S)
+
+
+def _for_template(m: str) -> str:
+    fm = _FOR_EXPR.search(m)
+    if not fm:
+        return m
+    template = fm.group(3)
+    for var in filter(None, fm.group(1, 2)):
+        template = re.sub(r"\$\{\s*" + var + r"(?:\.[\w.]+|\[[^\]]*\])?\s*\}", UNRESOLVED, template)
+    return template
+
+
 def _gcp(repo: Repo) -> list[TrustBinding]:
     members: list[str] = []
     for rtype in ("google_service_account_iam_member", "google_service_account_iam_binding",
@@ -412,7 +470,7 @@ def _gcp(repo: Repo) -> list[TrustBinding]:
                   "google_storage_bucket_iam_member", "google_secret_manager_secret_iam_member"):
         for _, body, _ in repo.blocks("resource", rtype):
             for m in _as_list(body.get("member")) + _as_list(body.get("members")):
-                m = str(repo.resolve(m))
+                m = str(repo.resolve(_for_template(str(m))))
                 if "workloadIdentityPools/" in m:
                     members.append(m)
     out = []
@@ -423,6 +481,10 @@ def _gcp(repo: Repo) -> list[TrustBinding]:
         if not isinstance(oidc, dict) or not oidc:
             continue  # AWS/SAML pool providers are out of scope
         iss = normalise_issuer(str(oidc.get("issuer_uri", "")))
+        # attribute_mapping / attribute_condition are arguments of the provider, not of its oidc block;
+        # nested there, Terraform rejects the configuration ("An argument named ... is not expected here").
+        nested = sorted(k for k in ("attribute_mapping", "attribute_condition") if k in oidc)
+        invalid = f"{', '.join(nested)} inside the oidc block (Terraform rejects the argument)" if nested else ""
         cond = body.get("attribute_condition")
         if isinstance(cond, str):
             cond = _strip_heredoc(cond.strip()).strip()
@@ -437,7 +499,7 @@ def _gcp(repo: Repo) -> list[TrustBinding]:
                                 issuer=iss, conditions=conds, iac="terraform", gcp_pool=pool_id,
                                 gcp_members=mine, gcp_mapping=mapping,
                                 has_unresolved=UNRESOLVED in str(cond) or UNRESOLVED in str(iss),
-                                cond_unresolved=UNRESOLVED in str(cond)))
+                                cond_unresolved=UNRESOLVED in str(cond), invalid_reason=invalid))
     return out
 
 

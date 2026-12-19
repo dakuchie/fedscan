@@ -163,7 +163,9 @@ _GITLAB_LIKE = re.compile(r"^(gitlab\.|git\.)")  # self-managed GitLab: treated 
 def normalise_issuer(raw: Optional[str]) -> Optional[str]:
     if not raw:
         return None
-    s = raw.strip().strip('"')
+    # Drop the default-value marker (model.DEFAULT_MARK): the issuer is not a claim condition, and a
+    # leading marker would stop the scheme from being stripped.
+    s = raw.replace("\u2063", "").strip().strip('"')
     s = re.sub(r"^https?://", "", s)
     # IAM OIDC provider ARN: arn:aws:iam::<acct>:oidc-provider/<host/path>
     m = re.search(r"oidc-provider/(.+)$", s)

@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from .aws_policy import statements_to_bindings
-from .model import UNRESOLVED, TrustBinding
+from .model import DEFAULT_MARK, UNRESOLVED, TrustBinding
 
 SKIP_DIRS = {".git", "node_modules", "vendor", ".aws-sam"}
 
@@ -57,13 +57,31 @@ def resolve(v: Any, params: dict[str, str]) -> Any:
             tmpl, extra = (a[0], a[1] if len(a) > 1 else {}) if isinstance(a, list) else (a, {})
             if not isinstance(tmpl, str):
                 return UNRESOLVED
-            local = {**params, **{kk: vv for kk, vv in (extra or {}).items() if isinstance(vv, str)}}
+            extra = {kk: resolve(vv, params) for kk, vv in (extra or {}).items()} if isinstance(extra, dict) else {}
+            local = {kk: vv for kk, vv in {**params, **extra}.items() if isinstance(vv, str)}
             return re.sub(r"\$\{([^}!]+)\}", lambda m: local.get(m.group(1), UNRESOLVED), tmpl)
         if k == "Ref":
-            return params.get(str(a), UNRESOLVED)
-        if k == "Fn::Join" and isinstance(a, list) and len(a) == 2 and isinstance(a[1], list):
-            parts = [resolve(x, params) for x in a[1]]
-            return str(a[0]).join(p if isinstance(p, str) else UNRESOLVED for p in parts)
+            return params.get(str(a), UNRESOLVED)  # list for CommaDelimitedList parameters
+        if k == "Fn::Join" and isinstance(a, list) and len(a) == 2:
+            sep, items = resolve(a[0], params), resolve(a[1], params)
+            if isinstance(sep, str) and isinstance(items, list):
+                return sep.join(p if isinstance(p, str) else UNRESOLVED for p in items)
+            return UNRESOLVED
+        if k == "Fn::Select" and isinstance(a, list) and len(a) == 2:
+            i, items = resolve(a[0], params), resolve(a[1], params)
+            try:
+                i = int(i.replace(DEFAULT_MARK, "")) if isinstance(i, str) else int(i)
+                return items[i] if isinstance(items, list) and isinstance(items[i], str) else UNRESOLVED
+            except (ValueError, TypeError, IndexError):
+                return UNRESOLVED  # index past the default list: a value supplied at deploy time
+        if k == "Fn::Split" and isinstance(a, list) and len(a) == 2:
+            sep, s = resolve(a[0], params), resolve(a[1], params)
+            if isinstance(sep, str) and sep and isinstance(s, str):
+                sep = sep.replace(DEFAULT_MARK, "")
+                if DEFAULT_MARK in s:
+                    return [f"{DEFAULT_MARK}{x}{DEFAULT_MARK}" for x in s.replace(DEFAULT_MARK, "").split(sep)]
+                return s.split(sep)
+            return UNRESOLVED
         if k.startswith("Fn::") or k == "Ref":
             return UNRESOLVED
     return {resolve(k, params) if isinstance(k, dict) else k: resolve(x, params) for k, x in v.items()}
@@ -100,9 +118,15 @@ def extract(root: str | os.PathLike) -> tuple[list[TrustBinding], list[tuple[str
             continue
         params = {"AWS::Partition": "aws", "AWS::URLSuffix": "amazonaws.com"}
         for name, spec in (doc.get("Parameters") or {}).items():
-            # empty defaults are placeholders supplied at deploy time, not real values
-            if isinstance(spec, dict) and isinstance(spec.get("Default"), str) and spec["Default"] != "":
-                params[name] = spec["Default"]
+            # Empty defaults are placeholders supplied at deploy time, not real values. SSM-typed parameters
+            # (AWS::SSM::Parameter::Value<...>) hold a parameter *name*; the value is looked up at deploy time.
+            # Defaults are wrapped in DEFAULT_MARK: deploy-time inputs may override them.
+            if isinstance(spec, dict) and isinstance(spec.get("Default"), str) and spec["Default"] != "" \
+                    and not str(spec.get("Type", "")).startswith("AWS::SSM::Parameter::Value"):
+                if str(spec.get("Type", "")).startswith(("CommaDelimitedList", "List<")):
+                    params[name] = [f"{DEFAULT_MARK}{x.strip()}{DEFAULT_MARK}" for x in spec["Default"].split(",")]
+                else:
+                    params[name] = f"{DEFAULT_MARK}{spec['Default']}{DEFAULT_MARK}"
         lines = _line_index(text)
         rel = str(p.relative_to(root)) if root.is_dir() else p.name
         for logical, res in doc["Resources"].items():

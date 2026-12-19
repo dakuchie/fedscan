@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from .issuers import normalise_issuer
-from .model import UNRESOLVED, Condition, Operator, Provider, TrustBinding
+from .model import MALFORMED, UNRESOLVED, Condition, Operator, Provider, TrustBinding
 
 WEB_IDENTITY_ACTIONS = {"sts:assumerolewithwebidentity", "sts:*", "*"}
 
@@ -22,6 +22,13 @@ def _stringify(v: Any) -> str:
     if isinstance(v, (int, float, bool)):
         return str(v).lower() if isinstance(v, bool) else str(v)
     return UNRESOLVED
+
+
+def looks_like_issuer(s: str | None) -> bool:
+    """An OIDC issuer host[/path]: contains a dot, no unresolved placeholder, no leading slash or whitespace.
+    Rejects AWS global key prefixes (sts, aws) and SSM parameter names such as /config/GitHubOIDCProviderARN."""
+    return bool(s) and "." in s.split("/")[0] and UNRESOLVED.lower() not in s and not s.startswith("/") \
+        and " " not in s
 
 
 def parse_operator(op: str) -> tuple[Operator, bool]:
@@ -69,18 +76,22 @@ def statements_to_bindings(policy: Any, *, file: str, line: int, resource: str, 
         conditions, cond_unresolved = _conditions(st.get("Condition"))
         unresolved = cond_unresolved
         issuers = [normalise_issuer(_stringify(f)) for f in feds] or [None]
-        for raw_iss in issuers:
+        raw_feds = [_stringify(f) for f in feds]
+        for raw_iss, raw_fed in zip(issuers, raw_feds or [""]):
             iss = raw_iss
-            if iss is None or UNRESOLVED.lower() in iss:
-                # Principal is an unresolved reference; fall back to the issuer named in condition keys.
-                key_issuers = {c.key_issuer for c in conditions
-                               if c.key_issuer and UNRESOLVED.lower() not in c.key_issuer}
+            # A fully literal Federated value that is not an OIDC provider ARN/URL makes AWS reject the policy.
+            invalid = bool(raw_fed) and UNRESOLVED not in raw_fed and raw_fed.startswith("arn:") \
+                and ":oidc-provider/" not in raw_fed
+            if not looks_like_issuer(iss):
+                # Principal is an unresolved reference (or an SSM parameter name etc.); fall back to the
+                # issuer named in the claim condition keys.
+                key_issuers = {c.key_issuer for c in conditions if looks_like_issuer(c.key_issuer)}
                 iss = next(iter(key_issuers)) if len(key_issuers) == 1 else iss
                 unresolved = True
             out.append(TrustBinding(
                 provider=Provider.AWS, file=file, line=line, resource=resource, issuer=iss,
                 conditions=conditions, iac=iac, via_module=via_module, has_unresolved=unresolved,
-                cond_unresolved=cond_unresolved,
+                cond_unresolved=cond_unresolved, principal_invalid=invalid,
             ))
     return out
 
@@ -92,7 +103,19 @@ def _conditions(block: Any) -> tuple[list[Condition], bool]:
         return conds, block is not None
     for op_name, kv in block.items():
         op, negative = parse_operator(str(op_name))
-        if negative or not isinstance(kv, dict):
+        if not isinstance(kv, dict):
+            if op is not Operator.OTHER or negative or UNRESOLVED in _stringify(kv):
+                # e.g. StringEquals = merge(local.aud, {...}) or a variable: the keys and values are an
+                # expression we cannot evaluate statically - never treat that as "no condition".
+                unresolved = True
+                continue
+            # e.g. `"gitlab.com:sub": "..."` placed directly under Condition, without an operator.
+            # IAM rejects such a policy document (MalformedPolicyDocument), so record it explicitly
+            # instead of silently dropping the would-be tenant condition.
+            conds.append(Condition(claim=MALFORMED, operator=Operator.OTHER, values=[_stringify(kv)],
+                                   raw_key=_stringify(op_name), key_issuer=None))
+            continue
+        if negative:
             continue  # negative conditions never narrow the accepted set to a tenant
         for key, vals in kv.items():
             key_s = _stringify(key)
