@@ -51,17 +51,22 @@ new tests for the changes listed above.
 
 ### Effect on the LLM study
 
-Re-scoring all 1,621 stored answers against 0.1.2 changed ten verdicts. Most cross-tenant verdicts of 0.1.2 were
-Google providers with the attribute mapping nested in the `oidc` block (now non-functional) or IAM members on a
-tenant-derived attribute (now pinned); four cross-tenant answers remain.
+All 1,635 stored answers were re-scored with this version. Compared with 0.1.2, twelve verdicts changed. Eleven
+answers place Google provider arguments inside the `oidc` block and are now non-functional. One AWS answer builds
+an operator block with `merge(...)`; it was scored as malformed and now counts as working. The number of
+cross-tenant answers is unchanged at three.
+
+Correction (25 December 2026): this entry previously gave 1,621 answers, ten changed verdicts and four
+cross-tenant answers. Those figures could not be reproduced from the stored answers.
 
 ## 0.1.2 (12 November 2026)
 
-Used for the LLM study (RQ5). Resolves `trimprefix`, `trimsuffix` and `replace`, and records AWS condition
+Used for the first scoring of the LLM study (RQ5), since replaced by 0.3.0. Resolves `trimprefix`, `trimsuffix` and `replace`, and records AWS condition
 entries that lie outside an operator block (IAM rejects such documents).
+
 ## 0.1.1 (12 November 2026)
 
-The article's results are produced with this version.
+The article's Sourcegraph pilot results are produced with this version.
 
 ### Analyzer: resolution fixes
 
